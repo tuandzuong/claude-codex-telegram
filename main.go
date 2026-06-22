@@ -333,7 +333,7 @@ func handle(bot *tgbotapi.BotAPI, msg *tgbotapi.Message) {
 
 	case text == "/chat" || strings.HasPrefix(text, "/chat "):
 		arg := strings.TrimSpace(strings.TrimPrefix(text, "/chat"))
-		handleChat(bot, chatID, msg.From.ID, arg)
+		handleChat(bot, chatID, msg.From.ID, sess, arg)
 		return
 
 	case text == "/status":
@@ -351,6 +351,10 @@ func handle(bot *tgbotapi.BotAPI, msg *tgbotapi.Message) {
 		return
 	}
 
+	runPromptInChat(bot, chatID, sess, text, true)
+}
+
+func runPromptInChat(bot *tgbotapi.BotAPI, chatID int64, sess *Session, text string, persistSession bool) {
 	// Typing indicator
 	done := make(chan struct{})
 	go func() {
@@ -406,9 +410,11 @@ func handle(bot *tgbotapi.BotAPI, msg *tgbotapi.Message) {
 	}
 	if newWorkDir != "" && newWorkDir != sess.WorkDir {
 		sess.WorkDir = newWorkDir
-		saveState(newWorkDir)
+		if persistSession {
+			saveState(newWorkDir)
+		}
 	}
-	if sessionID != "" || newWorkDir != "" {
+	if persistSession && (sessionID != "" || newWorkDir != "") {
 		saveSession(chatID, sess)
 	}
 
@@ -637,6 +643,28 @@ func runCodex(prompt string, sess *Session, onChunk func(string)) (sessionID, ne
 	scanner.Buffer(make([]byte, 4*1024*1024), 4*1024*1024)
 
 	var assistantText strings.Builder
+	appendCodexMessage := func(text string) {
+		if text == "" {
+			return
+		}
+		if assistantText.Len() > 0 {
+			current := assistantText.String()
+			separator := "\n\n"
+			if strings.HasSuffix(current, "\n\n") {
+				separator = ""
+			} else if strings.HasSuffix(current, "\n") {
+				separator = "\n"
+			}
+			assistantText.WriteString(separator)
+			if onChunk != nil && separator != "" {
+				onChunk(separator)
+			}
+		}
+		assistantText.WriteString(text)
+		if onChunk != nil {
+			onChunk(text)
+		}
+	}
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -664,22 +692,18 @@ func runCodex(prompt string, sess *Session, onChunk func(string)) (sessionID, ne
 			}
 			switch event.Item.Type {
 			case "agent_message", "message":
+				var messageText strings.Builder
 				// direct text field (codex >= 0.141)
 				if event.Item.Text != "" {
-					assistantText.WriteString(event.Item.Text)
-					if onChunk != nil {
-						onChunk(event.Item.Text)
-					}
+					messageText.WriteString(event.Item.Text)
 				}
 				// fallback: content array
 				for _, c := range event.Item.Content {
 					if c.Type == "output_text" && c.Text != "" {
-						assistantText.WriteString(c.Text)
-						if onChunk != nil {
-							onChunk(c.Text)
-						}
+						messageText.WriteString(c.Text)
 					}
 				}
+				appendCodexMessage(messageText.String())
 			case "function_call":
 				if action := codexToolAction(event.Item); action != "" {
 					actions = append(actions, action)
@@ -870,7 +894,7 @@ func sendModelKeyboard(bot *tgbotapi.BotAPI, chatID int64, sess *Session) {
 
 // ─── Schedule handler ─────────────────────────────────────────────────────────
 
-func handleChat(bot *tgbotapi.BotAPI, chatID, userID int64, arg string) {
+func handleChat(bot *tgbotapi.BotAPI, chatID, userID int64, sess *Session, arg string) {
 	switch {
 	case arg == "" || arg == "list":
 		listSchedules(bot, chatID)
@@ -909,18 +933,34 @@ func handleChat(bot *tgbotapi.BotAPI, chatID, userID int64, arg string) {
 		return
 	}
 
+	provider := effectiveProvider(sess)
+	model := effectiveModel(sess)
+	mode := sess.Mode
+	if mode == "" {
+		mode = "agent"
+	}
+	workDir := sess.WorkDir
+	if workDir == "" {
+		workDir = cfg.DefaultWorkDir
+	}
+
 	db.Exec(
-		`INSERT INTO schedules (chat_id, user_id, hour, minute, message) VALUES (?, ?, ?, ?, ?)`,
-		chatID, userID, hh, mm, message)
+		`INSERT INTO schedules (chat_id, user_id, hour, minute, message, provider, model, mode, work_dir)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		chatID, userID, hh, mm, message, provider, model, mode, workDir)
 
 	send(bot, chatID, fmt.Sprintf("⏰ Đã đặt lịch: mỗi ngày lúc `%02d:%02d` sẽ gửi \"%s\".\n"+
+		"• Provider: `%s` · Model: `%s` · Mode: `%s`\n"+
 		"_Usage sẽ reset sau 5 giờ kể từ thời điểm này._\n"+
 		"Xem lịch: `/chat list` · Xóa: `/chat del <id>`",
-		hh, mm, message))
+		hh, mm, message, escCode(provider), escCode(model), escCode(mode)))
 }
 
 func listSchedules(bot *tgbotapi.BotAPI, chatID int64) {
-	rows, err := db.Query(`SELECT id, hour, minute, message FROM schedules WHERE chat_id = ? ORDER BY hour, minute`, chatID)
+	rows, err := db.Query(
+		`SELECT id, hour, minute, message, provider, model, mode
+		 FROM schedules WHERE chat_id = ? ORDER BY hour, minute`,
+		chatID)
 	if err != nil {
 		send(bot, chatID, "❌ Lỗi đọc lịch.")
 		return
@@ -933,8 +973,22 @@ func listSchedules(bot *tgbotapi.BotAPI, chatID int64) {
 	for rows.Next() {
 		var id, hh, mm int
 		var message string
-		rows.Scan(&id, &hh, &mm, &message)
-		b.WriteString(fmt.Sprintf("• `#%d` `%02d:%02d` — \"%s\"\n", id, hh, mm, message))
+		var provider, model, mode sql.NullString
+		rows.Scan(&id, &hh, &mm, &message, &provider, &model, &mode)
+		providerText := provider.String
+		modelText := model.String
+		modeText := mode.String
+		if !provider.Valid || providerText == "" {
+			providerText = "current"
+		}
+		if !model.Valid || modelText == "" {
+			modelText = "current"
+		}
+		if !mode.Valid || modeText == "" {
+			modeText = "agent"
+		}
+		b.WriteString(fmt.Sprintf("• `#%d` `%02d:%02d` — \"%s\"\n  `%s` · `%s` · `%s`\n",
+			id, hh, mm, message, escCode(providerText), escCode(modelText), escCode(modeText)))
 		count++
 	}
 	if count == 0 {
@@ -955,7 +1009,8 @@ func scheduler(bot *tgbotapi.BotAPI) {
 		minuteKey := now.Format("2006-01-02 15:04")
 
 		rows, err := db.Query(
-			`SELECT id, chat_id, user_id, message FROM schedules WHERE hour = ? AND minute = ?`,
+			`SELECT id, chat_id, user_id, message, provider, model, mode, work_dir
+			 FROM schedules WHERE hour = ? AND minute = ?`,
 			now.Hour(), now.Minute())
 		if err != nil {
 			continue
@@ -964,7 +1019,8 @@ func scheduler(bot *tgbotapi.BotAPI) {
 			var id int
 			var chatID, userID int64
 			var message string
-			rows.Scan(&id, &chatID, &userID, &message)
+			var provider, model, mode, workDir sql.NullString
+			rows.Scan(&id, &chatID, &userID, &message, &provider, &model, &mode, &workDir)
 
 			fk := fmt.Sprintf("%d@%s", id, minuteKey)
 			if fired[fk] {
@@ -972,12 +1028,22 @@ func scheduler(bot *tgbotapi.BotAPI) {
 			}
 			fired[fk] = true
 
-			fake := &tgbotapi.Message{
-				Text: message,
-				From: &tgbotapi.User{ID: userID},
-				Chat: &tgbotapi.Chat{ID: chatID},
+			sess := getSession(chatID)
+			if provider.Valid && provider.String != "" {
+				sess.Provider = provider.String
 			}
-			go handle(bot, fake)
+			if model.Valid && model.String != "" {
+				sess.Model = model.String
+			}
+			if mode.Valid && mode.String != "" {
+				sess.Mode = mode.String
+			}
+			if workDir.Valid && workDir.String != "" {
+				sess.WorkDir = workDir.String
+			}
+			sess.SessionID = ""
+
+			go runPromptInChat(bot, chatID, sess, message, false)
 		}
 		rows.Close()
 
@@ -1092,8 +1158,16 @@ func initDB() {
 		user_id INTEGER,
 		hour    INTEGER,
 		minute  INTEGER,
-		message TEXT
+		message TEXT,
+		provider TEXT,
+		model    TEXT,
+		mode     TEXT,
+		work_dir TEXT
 	)`)
+	db.Exec(`ALTER TABLE schedules ADD COLUMN provider TEXT`)
+	db.Exec(`ALTER TABLE schedules ADD COLUMN model TEXT`)
+	db.Exec(`ALTER TABLE schedules ADD COLUMN mode TEXT`)
+	db.Exec(`ALTER TABLE schedules ADD COLUMN work_dir TEXT`)
 }
 
 // ─── Telegram helpers ─────────────────────────────────────────────────────────
@@ -1110,7 +1184,7 @@ func editMsgMarkdown(bot *tgbotapi.BotAPI, chatID int64, msgID int, text string)
 	if text == "" {
 		return
 	}
-	edit := tgbotapi.NewEditMessageText(chatID, msgID, text)
+	edit := tgbotapi.NewEditMessageText(chatID, msgID, safeTelegramMarkdown(text))
 	edit.ParseMode = tgbotapi.ModeMarkdown
 	if _, err := bot.Request(edit); err != nil {
 		editMsg(bot, chatID, msgID, text)
@@ -1118,10 +1192,11 @@ func editMsgMarkdown(bot *tgbotapi.BotAPI, chatID int64, msgID int, text string)
 }
 
 func send(bot *tgbotapi.BotAPI, chatID int64, text string) {
-	msg := tgbotapi.NewMessage(chatID, text)
+	msg := tgbotapi.NewMessage(chatID, safeTelegramMarkdown(text))
 	msg.ParseMode = tgbotapi.ModeMarkdown
 	if _, err := bot.Send(msg); err != nil {
 		msg.ParseMode = ""
+		msg.Text = text
 		bot.Send(msg)
 	}
 }
@@ -1149,6 +1224,33 @@ func escCode(s string) string {
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
 	return s
+}
+
+func safeTelegramMarkdown(s string) string {
+	var b strings.Builder
+	inCode := false
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "```") {
+			inCode = !inCode
+			b.WriteString("```")
+			i += 3
+			continue
+		}
+		if s[i] == '`' {
+			inCode = !inCode
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if !inCode && s[i] == '_' {
+			b.WriteString(`\_`)
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }
 
 // ─── Help text ────────────────────────────────────────────────────────────────
