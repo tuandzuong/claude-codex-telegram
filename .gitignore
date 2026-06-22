@@ -1,0 +1,35 @@
+# Environment
+.env
+.env.*
+!.env.example
+
+# Runtime data
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Build artifacts
+telegram-claude-code
+claude-codex-telegram
+*.exe
+*.out
+*.test
+bin/
+dist/
+build/
+
+# Logs
+*.log
+logs/
+pm2.log
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+
+# Go workspace/cache
+vendor/
+go.work
+go.work.sum
