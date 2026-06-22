@@ -1,5 +1,7 @@
 # claude-codex-telegram
 
+**English** | [Tiếng Việt](#tiếng-việt)
+
 A secure Telegram bot for controlling your VPS with AI agents. It lets you run **Claude Code** and **OpenAI Codex** from Telegram, switch providers on demand, stream responses in real time, inspect files, edit code, run shell commands, and schedule recurring automation tasks.
 
 ## Features
@@ -150,6 +152,167 @@ DEBUG=true pm2 restart claude-codex-telegram --update-env
 - Restrict `ALLOWED_USER_IDS` to trusted Telegram accounts.
 - Run the bot on a VPS/user account with permissions appropriate for the projects it can modify.
 - Prefer `/plan` mode when you want analysis without file edits or command execution.
+
+## License
+
+MIT
+
+---
+
+# Tiếng Việt
+
+[English](#claude-codex-telegram) | **Tiếng Việt**
+
+Bot Telegram an toàn để điều khiển VPS bằng AI agent. Dự án cho phép bạn chạy **Claude Code** và **OpenAI Codex** ngay trong Telegram, chuyển provider khi cần, xem phản hồi streaming theo thời gian thực, đọc file, sửa code, chạy lệnh shell và đặt lịch tự động.
+
+## Tính năng
+
+- **Hai provider AI:** chuyển đổi giữa Claude Code và OpenAI Codex bằng một lệnh.
+- **Streaming thời gian thực:** xem phản hồi ngay trong lúc agent đang xử lý.
+- **Hỗ trợ nhiều model:** chọn Claude Sonnet / Opus / Haiku hoặc model Codex từ Telegram.
+- **Session liên tục:** giữ ngữ cảnh giữa các tin nhắn trong cùng một phiên.
+- **Chế độ Agent và Plan:** cho phép đọc/sửa/chạy lệnh, hoặc giới hạn ở chế độ chỉ đọc và lập kế hoạch.
+- **Điều hướng nhiều project:** đổi thư mục làm việc hiện tại bằng `/cd`.
+- **Lịch chạy hằng ngày:** đặt prompt nhắc việc hoặc tự động hóa vào một giờ cố định mỗi ngày.
+- **Kiểm soát truy cập:** chỉ Telegram user ID được cấu hình mới có thể dùng bot.
+
+## Yêu cầu
+
+- Go 1.22+
+- PM2: `npm install -g pm2`
+- Claude Code CLI: [hướng dẫn cài đặt](https://docs.anthropic.com/claude-code)
+- OpenAI Codex CLI: [repository](https://github.com/openai/codex)
+- Telegram bot token từ [@BotFather](https://t.me/botfather)
+
+## Cài đặt
+
+### 1. Clone repository
+
+```bash
+git clone https://github.com/tuandzuong/claude-codex-telegram.git
+cd claude-codex-telegram
+cp .env.example .env
+nano .env
+```
+
+### 2. Cấu hình quyền truy cập Telegram
+
+Tạo bot Telegram bằng [@BotFather](https://t.me/botfather), sau đó điền token vào `TELEGRAM_BOT_TOKEN`.
+
+Lấy Telegram user ID của bạn từ [@userinfobot](https://t.me/userinfobot), sau đó điền vào `ALLOWED_USER_IDS`. Nếu có nhiều người dùng, nhập các ID cách nhau bằng dấu phẩy.
+
+### 3. Đăng nhập các CLI
+
+Chạy một lần trên VPS:
+
+```bash
+# Claude Code
+claude /login
+
+# OpenAI Codex
+codex auth login
+```
+
+### 4. Deploy
+
+```bash
+bash deploy.sh
+```
+
+Xem log:
+
+```bash
+pm2 logs claude-codex-telegram
+```
+
+## Biến môi trường
+
+Xem [.env.example](.env.example) để biết mẫu cấu hình đầy đủ.
+
+| Biến | Bắt buộc | Mô tả |
+| --- | --- | --- |
+| `TELEGRAM_BOT_TOKEN` | Có | Token Telegram bot từ @BotFather. |
+| `ALLOWED_USER_IDS` | Có | Danh sách Telegram user ID được phép dùng bot, cách nhau bằng dấu phẩy. |
+| `ANTHROPIC_API_KEY` | Theo provider | Cần khi dùng Claude Code. |
+| `OPENAI_API_KEY` | Theo provider | Cần khi dùng OpenAI Codex. |
+| `DEFAULT_WORK_DIR` | Không | Thư mục làm việc mặc định. Mặc định là `/www/wwwroot`. |
+| `CODEX_PATH` | Không | Đường dẫn tùy chỉnh tới binary Codex nếu không có trong `PATH`. |
+| `DEBUG` | Không | Đặt `true` để in raw JSON stream events ra log. |
+
+## Lệnh Telegram
+
+### Provider và Model
+
+| Lệnh | Mô tả |
+| --- | --- |
+| `/provider claude` | Chuyển sang Claude Code. |
+| `/provider codex` | Chuyển sang OpenAI Codex. |
+| `/model` | Chọn model bằng inline keyboard. |
+
+### Chế độ
+
+| Lệnh | Mô tả |
+| --- | --- |
+| `/agent` | Chế độ Agent: đọc file, sửa code, ghi file và chạy lệnh. |
+| `/plan` | Chế độ Plan: chỉ đọc, phân tích và lập kế hoạch. |
+
+### Điều hướng và Session
+
+| Lệnh | Mô tả |
+| --- | --- |
+| `/pwd` | Xem thư mục làm việc hiện tại. |
+| `/cd ten-project` | Chuyển sang `/www/wwwroot/ten-project`. |
+| `/cd /duong/dan/tuyet/doi` | Chuyển sang một đường dẫn tuyệt đối. |
+| `/status` | Xem provider, model, chế độ và thư mục làm việc hiện tại. |
+| `/reset` | Bắt đầu session mới và xóa ngữ cảnh hiện tại. |
+
+### Lịch chạy prompt
+
+| Lệnh | Mô tả |
+| --- | --- |
+| `/chat 5:00 Noi dung prompt` | Chạy prompt mỗi ngày lúc 5:00. |
+| `/chat list` | Xem danh sách prompt đã đặt lịch. |
+| `/chat del 1` | Xóa prompt số 1 trong danh sách. |
+
+## Ví dụ Prompt
+
+```text
+Sửa lỗi trong file index.php
+Tạo API endpoint đăng nhập với JWT
+Kiểm tra PHP error log hôm nay
+Tối ưu query SQL trong UserModel.php
+Review project này và đề xuất checklist deploy
+```
+
+## Cấu trúc dự án
+
+```text
+claude-codex-telegram/
+├── main.go          # Logic chính của bot
+├── deploy.sh        # Script build và deploy bằng PM2
+├── go.mod / go.sum
+├── .env             # Cấu hình local, không commit
+├── .env.example     # File mẫu cấu hình
+└── data/
+    ├── sessions.db  # SQLite lưu session, tự tạo khi chạy
+    └── state.json   # Thư mục làm việc gần nhất, tự tạo khi chạy
+```
+
+## Debug
+
+```bash
+pm2 logs claude-codex-telegram
+
+# Bật raw stream logging
+DEBUG=true pm2 restart claude-codex-telegram --update-env
+```
+
+## Lưu ý bảo mật
+
+- Không public file `.env`.
+- Chỉ thêm Telegram user ID đáng tin cậy vào `ALLOWED_USER_IDS`.
+- Chạy bot bằng user VPS có quyền phù hợp với các project mà bot được phép chỉnh sửa.
+- Dùng `/plan` khi bạn chỉ muốn phân tích mà không sửa file hoặc chạy lệnh.
 
 ## License
 
