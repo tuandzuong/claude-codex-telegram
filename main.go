@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,7 @@ type Config struct {
 	TelegramToken  string
 	AllowedUserIDs map[int64]bool
 	DefaultWorkDir string
+	AgentTimeout   time.Duration
 }
 
 // ─── Session ──────────────────────────────────────────────────────────────────
@@ -189,6 +191,7 @@ func main() {
 		TelegramToken:  mustEnv("TELEGRAM_BOT_TOKEN"),
 		DefaultWorkDir: getEnv("DEFAULT_WORK_DIR", "/www/wwwroot"),
 		AllowedUserIDs: parseIDs(os.Getenv("ALLOWED_USER_IDS")),
+		AgentTimeout:   parseAgentTimeout(),
 	}
 
 	initDB()
@@ -464,7 +467,8 @@ func runClaude(prompt string, sess *Session, onChunk func(string)) (sessionID, n
 		args = append(args, "--resume", sess.SessionID)
 	}
 
-	cmd := exec.Command("claude", args...)
+	cmd, ctx, cancel := agentCommand("claude", args...)
+	defer cancel()
 	cmd.Dir = sess.WorkDir
 	cmd.Env = os.Environ()
 	cmd.Stdin = strings.NewReader(prompt)
@@ -563,8 +567,18 @@ func runClaude(prompt string, sess *Session, onChunk func(string)) (sessionID, n
 		}
 	}
 
-	if waitErr := cmd.Wait(); waitErr != nil && debug {
-		log.Printf("[claude exit] %v | stderr: %s", waitErr, stderrBuf.String())
+	if waitErr := cmd.Wait(); waitErr != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			err = fmt.Errorf("claude timed out after %s. Tăng AGENT_TIMEOUT_SECONDS nếu tác vụ cần lâu hơn", cfg.AgentTimeout)
+			return
+		}
+		if debug {
+			log.Printf("[claude exit] %v | stderr: %s", waitErr, stderrBuf.String())
+		}
+		if assistantText.Len() == 0 {
+			err = fmt.Errorf("claude exited: %v", waitErr)
+			return
+		}
 	}
 
 	if assistantText.Len() == 0 && stderrBuf.Len() > 0 {
@@ -606,7 +620,8 @@ func runCodex(prompt string, sess *Session, onChunk func(string)) (sessionID, ne
 	}
 	args = append(args, prompt)
 
-	cmd := exec.Command(codexBin(), args...)
+	cmd, ctx, cancel := agentCommand(codexBin(), args...)
+	defer cancel()
 	cmd.Dir = sess.WorkDir
 	cmd.Env = os.Environ()
 	cmd.Stdin = strings.NewReader("")
@@ -737,8 +752,18 @@ func runCodex(prompt string, sess *Session, onChunk func(string)) (sessionID, ne
 		}
 	}
 
-	if waitErr := cmd.Wait(); waitErr != nil && debug {
-		log.Printf("[codex exit] %v | stderr: %s", waitErr, stderrBuf.String())
+	if waitErr := cmd.Wait(); waitErr != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			err = fmt.Errorf("codex timed out after %s. Tăng AGENT_TIMEOUT_SECONDS nếu tác vụ cần lâu hơn", cfg.AgentTimeout)
+			return
+		}
+		if debug {
+			log.Printf("[codex exit] %v | stderr: %s", waitErr, stderrBuf.String())
+		}
+		if assistantText.Len() == 0 {
+			err = fmt.Errorf("codex exited: %v", waitErr)
+			return
+		}
 	}
 
 	if assistantText.Len() == 0 && stderrBuf.Len() > 0 {
@@ -1302,6 +1327,28 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func parseAgentTimeout() time.Duration {
+	secondsText := strings.TrimSpace(getEnv("AGENT_TIMEOUT_SECONDS", "3600"))
+	seconds, err := strconv.Atoi(secondsText)
+	if err != nil {
+		log.Printf("⚠️ AGENT_TIMEOUT_SECONDS không hợp lệ (%q), dùng mặc định 3600 giây", secondsText)
+		seconds = 3600
+	}
+	if seconds <= 0 {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func agentCommand(name string, args ...string) (*exec.Cmd, context.Context, context.CancelFunc) {
+	if cfg.AgentTimeout <= 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		return exec.CommandContext(ctx, name, args...), ctx, cancel
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.AgentTimeout)
+	return exec.CommandContext(ctx, name, args...), ctx, cancel
 }
 
 func parseIDs(s string) map[int64]bool {
